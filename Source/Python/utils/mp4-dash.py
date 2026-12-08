@@ -1777,6 +1777,27 @@ def GetMappedFileName(filename):
     return FileNameMap.get(filename, filename)
 
 #############################################
+# Returns the largest distance, in milliseconds, between the end of a segment of one track and
+# the end of the same segment of the other, or None when the tracks do not have the same number
+# of segments. The last segment is left out, as in the exact comparison of the durations.
+def MaxSegmentBoundaryDrift(track, anchor):
+    track_durations  = track.segment_scaled_durations[:-1]
+    anchor_durations = anchor.segment_scaled_durations[:-1]
+    if len(track_durations) != len(anchor_durations) or not track.timescale or not anchor.timescale:
+        return None
+
+    max_drift  = 0.0
+    track_end  = 0
+    anchor_end = 0
+    for (track_duration, anchor_duration) in zip(track_durations, anchor_durations):
+        track_end  += track_duration
+        anchor_end += anchor_duration
+        drift = abs(float(track_end)/float(track.timescale) - float(anchor_end)/float(anchor.timescale))
+        max_drift = max(max_drift, drift)
+
+    return max_drift*1000.0
+
+#############################################
 Options = None
 def main():
     # determine the platform binary name
@@ -1832,6 +1853,11 @@ def main():
                       help="Use segment timelines (necessary if segment durations vary)")
     parser.add_option('', "--min-buffer-time", metavar='<duration>', dest="min_buffer_time", type="float", default=0.0,
                       help="Minimum buffer time (in seconds)")
+    parser.add_option('', "--video-alignment-tolerance", metavar='<milliseconds>', dest="video_alignment_tolerance", type="float",
+                      default=os.environ.get('MP4DASH_VIDEO_ALIGNMENT_TOLERANCE_MS', 0.0),
+                      help="Accept the video tracks of an adaptation set when their segment boundaries differ by at most this many milliseconds. " +
+                           "The default is 0: the segment durations must be identical. " +
+                           "The MP4DASH_VIDEO_ALIGNMENT_TOLERANCE_MS environment variable sets the default.")
     parser.add_option('', "--max-playout-rate", metavar='<strategy>', dest='max_playout_rate_strategy',
                       help="Max Playout Rate setting strategy for trick-play support. Supported strategies: lowest:X"),
     parser.add_option('', "--language-map", dest="language_map", metavar="<lang_from>:<lang_to>[,...]",
@@ -2147,7 +2173,11 @@ def main():
             anchor = tracks[0]
             for track in tracks[1:]:
                 if track.segment_scaled_durations[:-1] != anchor.segment_scaled_durations[:-1]:
-                    PrintErrorAndExit('ERROR: video tracks are not aligned ("'+str(track)+'" differs from '+str(anchor)+')')
+                    drift_ms = MaxSegmentBoundaryDrift(track, anchor)
+                    # the margin absorbs the rounding of the division by the timescale
+                    if drift_ms is None or drift_ms > options.video_alignment_tolerance + 0.001:
+                        PrintErrorAndExit('ERROR: video tracks are not aligned ("'+str(track)+'" differs from '+str(anchor)+')')
+                    sys.stderr.write('WARNING: video tracks are not aligned ("'+str(track)+'" differs from '+str(anchor)+' by up to '+('%.3f' % drift_ms)+' ms), accepted by the video alignment tolerance\n')
 
     # check that the video segment durations are almost all equal
     if not options.use_segment_timeline:
